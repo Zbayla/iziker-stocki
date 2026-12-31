@@ -19,7 +19,7 @@ function line(l) {
   return html`<li><div class="who"><b>${it.name}</b><small>${qty(here, it)} here${s.total !== here && html`, ${qty(s.total, it)} in total`}</small></div><button type="button" class="icb" data-act="m-del" data-k="${l.k}" aria-label="Remove ${it.name}">${icon('x')}</button>
     <div class="ins">${inp('qty', d.type === 'adjust' ? 'Plus or minus' : 'Quantity', `inputmode="${d.type === 'adjust' ? 'text' : 'decimal'}" autocomplete="off"`)}
       ${it.pack > 0 ? html`<div class="fld"><label for="${id}unit">Counted in</label><select id="${id}unit" data-ch="m-l" data-k="${l.k}" data-f="unit"><option value="u">${it.unit}</option><option value="p" ${raw(l.unit === 'p' ? 'selected' : '')}>${it.packName || 'pack'} of ${it.pack}</option></select></div>` : html`<div class="fld"><label>Counted in</label><span style="padding:9px 0">${it.unit}</span></div>`}
-      ${d.type === 'receive' && inp('cost', `Cost per ${it.unit}`, `inputmode="decimal" placeholder="${it.cost || ''}"`)}${d.type === 'receive' && it.lots && inp('exp', 'Use by', 'type="date"')}</div></li>`;
+      ${d.type === 'receive' && inp('cost', `Cost per ${it.unit}`, `inputmode="decimal" placeholder="${+it.cost || ''}"`)}${d.type === 'receive' && it.lots && inp('exp', 'Use by', 'type="date"')}</div></li>`;
 }
 export default {
   title: 'Record',
