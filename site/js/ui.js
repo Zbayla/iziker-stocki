@@ -58,9 +58,11 @@ export function shelf(p, have) {
   return html`<span class="shelf ${tone}" aria-hidden="true"><i style="width:${at(have)}%"></i>${p.point > 0 && html`<b style="left:${at(p.point)}%"></b>`}</span>`;
 }
 export const empty = (ic, title, text, action = '') => html`<div class="empty">${icon(ic)}<h2>${title}</h2><p>${text}</p>${action}</div>`;
-let fid = 0;
+let fid = 0, page = null;
+/** Fields drawn inside fn get the same id every time, so a redraw can find them again. */
+export function onPage(fn) { page = {}; try { return fn(); } finally { page = null; } }
 export function field({ label, name, value = '', type = 'text', hint = '', required, options, attrs = '', wide, suffix }) {
-  const id = `f${++fid}`, d = hint ? raw(` aria-describedby="${id}h"`) : '';
+  const id = page ? `p-${name}${page[name] = (page[name] || 0) + 1}` : `f${++fid}`, d = hint ? raw(` aria-describedby="${id}h"`) : '';
   const v = value ?? '';
   const input = options
     ? html`<select id="${id}" name="${name}"${d} ${raw(attrs)}>${options.map(([k, t]) => html`<option value="${k}" ${raw(String(k) === String(v) ? 'selected' : '')}>${t}</option>`)}</select>`

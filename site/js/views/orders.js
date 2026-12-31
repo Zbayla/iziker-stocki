@@ -48,7 +48,7 @@ export const order = {
         ${can && (draft || open) && html`<p style="margin-top:14px"><button type="button" class="btn sm" data-act="po-edit" data-id="${id}">Change place, date or note</button></p>`}</section>
       <div class="tw"><table><thead><tr><th scope="col">Item</th><th scope="col" class="r">Ordered</th>${!draft && html`<th scope="col" class="r">Delivered</th>`}<th scope="col" class="r">Cost</th><th scope="col" class="r">Total</th>${draft && can && html`<th><span class="sr">Remove</span></th>`}</tr></thead>
         <tbody>${p.lines.map((l, i) => { const it = app.item(l.item); return html`<tr><td><a class="nm" href="#/item/${l.item}">${it.name}</a><small>${[it.sku, packs(l.qty, it)].filter(Boolean).join(', ')}</small></td>
-          ${draft && can ? html`<td class="r"><span class="sfx" style="width:128px;margin-left:auto"><input class="r" inputmode="decimal" aria-label="Quantity of ${it.name}" data-ch="po-line" data-id="${id}" data-i="${i}" data-f="qty" value="${l.qty}"><em>${it.unit}</em></span></td><td class="r"><input class="r" style="width:96px" inputmode="decimal" aria-label="Cost of ${it.name}" data-ch="po-line" data-id="${id}" data-i="${i}" data-f="cost" value="${l.cost ?? ''}"></td>`
+          ${draft && can ? html`<td class="r"><span class="sfx" style="width:128px;margin-left:auto"><input class="r" inputmode="decimal" aria-label="Quantity of ${it.name}" id="po-${l.item}-qty" data-ch="po-line" data-id="${id}" data-i="${i}" data-f="qty" value="${l.qty}"><em>${it.unit}</em></span></td><td class="r"><input class="r" style="width:96px" inputmode="decimal" aria-label="Cost of ${it.name}" id="po-${l.item}-cost" data-ch="po-line" data-id="${id}" data-i="${i}" data-f="cost" value="${l.cost ?? ''}"></td>`
             : html`<td class="r">${qty(l.qty, it)}</td>${!draft && html`<td class="r">${l.got >= l.qty ? badge('ok', 'check', q(l.got)) : q(l.got || 0)}</td>`}<td class="r">${cost(l.cost || 0)}</td>`}<td class="r">${money(l.qty * (l.cost || 0))}</td>${draft && can && html`<td><button type="button" class="icb" data-act="po-rm" data-id="${id}" data-i="${i}" aria-label="Remove ${it.name}">${icon('x')}</button></td>`}</tr>`; })}
           ${!p.lines.length && html`<tr><td colspan="5" class="mu">No items yet.</td></tr>`}</tbody></table></div>
       ${draft && can && choose.length > 0 && html`<div class="bar-t" style="margin-top:14px"><label for="po-add" class="sr">Item to add</label><select id="po-add" style="max-width:360px;flex:1">${choose.map((r) => html`<option value="${r.item.id}">${r.item.name}${r.item.supplier === p.supplier ? '' : ` (${app.supplier(r.item.supplier)})`}</option>`)}</select><button type="button" class="btn" data-act="po-add" data-id="${id}">${icon('plus')}Add item</button></div>`}
@@ -71,14 +71,14 @@ export const poLine = (el) => {
 acts['po-rm'] = (el) => { const p = po(el); app.put('pos', { ...p, lines: p.lines.filter((_, i) => i !== +el.dataset.i) }); };
 acts['po-add'] = (el) => {
   const p = po(el), r = app.ov.rows.find((x) => x.item.id === document.getElementById('po-add').value);
-  app.put('pos', { ...p, lines: [...p.lines, { item: r.item.id, qty: r.plan.order || r.item.pack || 1, cost: r.item.cost ?? r.stock.avg ?? 0, got: 0 }] });
+  app.put('pos', { ...p, lines: [...p.lines, { item: r.item.id, qty: r.plan.order || r.item.pack || 1, cost: C.price(r.item, r.stock), got: 0 }] });
 };
-acts['po-edit'] = (el) => { const p = po(el); dialog({ title: 'Order details', body: html`<div class="form">${field({ label: 'Deliver to', name: 'loc', value: p.loc, options: app.places.map((l) => [l.id, l.name]) })}${field({ label: 'Expected', name: 'expected', type: 'date', value: p.expected })}${field({ label: 'Note for the supplier', name: 'note', type: 'textarea', value: p.note, wide: true, attrs: 'maxlength="500"' })}</div>`, submit(v) { app.put('pos', { ...app.state.pos[p.id], ...v }); } }); };
+acts['po-edit'] = (el) => { const p = po(el), held = app.hold('pos', p.id); dialog({ title: 'Order details', body: html`<div class="form">${field({ label: 'Deliver to', name: 'loc', value: p.loc, options: app.places.map((l) => [l.id, l.name]) })}${field({ label: 'Expected', name: 'expected', type: 'date', value: p.expected })}${field({ label: 'Note for the supplier', name: 'note', type: 'textarea', value: p.note, wide: true, attrs: 'maxlength="500"' })}</div>`, submit(v) { app.put('pos', { ...p, ...v }, held); } }); };
 acts['po-sent'] = (el) => { app.put('pos', { ...po(el), status: 'sent', sent: Date.now() }); toast('Marked as sent. It now counts as on its way.'); };
-acts['po-del'] = (el) => { const p = po(el); confirm(`Delete ${p.no}?`, 'This draft was never sent. It cannot be brought back.', 'Delete draft', () => { app.save({ docs: [{ coll: 'pos', id: p.id, deleted: true }] }); go('#/orders'); }); };
+acts['po-del'] = (el) => { const p = po(el), held = app.hold('pos', p.id); confirm(`Delete ${p.no}?`, 'This draft was never sent. It cannot be brought back.', 'Delete draft', () => { app.save({ docs: [{ ...held, deleted: true }] }); go('#/orders'); }); };
 acts['po-close'] = (el) => {
-  const p = po(el), part = p.status === 'partial';
-  confirm(part ? 'Close this order?' : `Cancel ${p.no}?`, part ? 'What was delivered stays in stock. The rest no longer counts as on its way.' : 'It no longer counts as on its way. Tell the supplier yourself.', part ? 'Close order' : 'Cancel order', () => { app.put('pos', { ...p, ...(part ? { status: 'received', closed: true } : { status: 'cancelled' }) }); }, !part);
+  const p = po(el), part = p.status === 'partial', held = app.hold('pos', p.id);
+  confirm(part ? 'Close this order?' : `Cancel ${p.no}?`, part ? 'What was delivered stays in stock. The rest no longer counts as on its way.' : 'It no longer counts as on its way. Tell the supplier yourself.', part ? 'Close order' : 'Cancel order', () => { app.put('pos', { ...p, ...(part ? { status: 'received', closed: true } : { status: 'cancelled' }) }, held); }, !part);
 };
 acts['po-print'] = (el) => {
   const p = po(el), s = app.state.suppliers[p.supplier];
@@ -86,17 +86,17 @@ acts['po-print'] = (el) => {
     <table><thead><tr><th>Item</th><th>Code</th><th class="r">Quantity</th><th>Packs</th><th class="r">Cost</th><th class="r">Total</th></tr></thead><tbody>${p.lines.map((l) => { const it = app.item(l.item); return html`<tr><td>${it.name}</td><td>${it.sku || ''}</td><td class="r">${qty(l.qty, it)}</td><td>${packs(l.qty, it)}</td><td class="r">${cost(l.cost || 0)}</td><td class="r">${money(l.qty * (l.cost || 0))}</td></tr>`; })}</tbody><tfoot><tr><td colspan="5">Total without VAT</td><td class="r">${money(C.poTotal(p))}</td></tr></tfoot></table><p>${p.note}</p>`);
 };
 acts['po-get'] = (el) => {
-  const p = po(el), left = p.lines.map((l, i) => ({ ...l, i, rest: C.r4(l.qty - (l.got || 0)) })).filter((l) => l.rest > 0);
+  const p = po(el), held = app.hold('pos', p.id), left = p.lines.map((l, i) => ({ ...l, i, rest: C.r4(l.qty - (l.got || 0)) })).filter((l) => l.rest > 0);
   dialog({
     title: `Receive ${p.no}`, wide: true, ok: 'Put into stock',
     body: html`<div class="form" style="margin-bottom:14px">${field({ label: 'Put it in', name: 'loc', value: p.loc, options: app.places.map((l) => [l.id, l.name]) })}</div><p class="hint">Change what is different from the delivery note. Write 0 for anything that did not come.</p>
       <ul class="lines">${left.map((l) => { const it = app.item(l.item); return html`<li><div class="who"><b>${it.name}</b><small>${qty(l.rest, it)} expected${it.pack > 0 && `, ${packs(l.rest, it)}`}</small></div><div class="ins">${field({ label: `Came in (${it.unit})`, name: `q${l.i}`, type: 'num', value: l.rest })}${field({ label: `Cost per ${it.unit}`, name: `c${l.i}`, type: 'num', value: l.cost ?? '' })}${it.lots && field({ label: 'Use by', name: `e${l.i}`, type: 'date' })}${it.lots && field({ label: 'Batch', name: `b${l.i}`, attrs: 'maxlength="40"' })}</div></li>`; })}</ul>`,
     submit(v) {
-      const got = left.map((l) => { const x = v[`q${l.i}`] === '' ? 0 : C.num(v[`q${l.i}`]), c = v[`c${l.i}`] === '' ? 0 : C.num(v[`c${l.i}`]); if (!(x >= 0) || !(c >= 0)) throw new Error(`Check the numbers of ${app.item(l.item).name}.`); return { line: l.i, qty: x, cost: c, exp: v[`e${l.i}`] || '', lot: v[`b${l.i}`] || '' }; });
-      const r = C.receive(app.state.pos[p.id], got, { ...app.ctx(), loc: v.loc }), prices = [];
+      const got = left.map((l) => { const x = v[`q${l.i}`] === '' ? 0 : C.num(v[`q${l.i}`]), c = v[`c${l.i}`] === '' ? undefined : C.num(v[`c${l.i}`]); if (!(x >= 0) || (c !== undefined && !(c >= 0))) throw new Error(`Check the numbers of ${app.item(l.item).name}.`); return { line: l.i, qty: x, cost: c, exp: v[`e${l.i}`] || '', lot: v[`b${l.i}`] || '' }; });
+      const r = C.receive(p, got, { ...app.ctx(), loc: v.loc }), prices = [];
       // Remember the new price for the next order.
-      if (app.can('edit')) got.forEach((g) => { const it = app.item(p.lines[g.line].item); if (g.qty && g.cost !== it.cost && app.state.items[it.id]) prices.push({ coll: 'items', id: it.id, data: { ...it, cost: g.cost } }); });
-      app.save({ docs: [{ coll: 'pos', id: p.id, data: r.po }, ...prices], moves: r.moves });
+      if (app.can('edit')) got.forEach((g) => { const it = app.item(p.lines[g.line].item); if (g.qty && g.cost && g.cost !== it.cost && app.state.items[it.id]) prices.push({ coll: 'items', id: it.id, data: { ...it, cost: g.cost } }); });
+      app.save({ docs: [{ ...held, data: r.po }, ...prices], moves: r.moves });
       app.saved(r.po.status === 'received' ? 'Delivery complete and in stock.' : 'In stock. The order stays open for the rest.', r.moves[0].ref);
     },
   });

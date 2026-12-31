@@ -6,20 +6,20 @@ const PAGE = 1000;
 
 export function createCloud({ url, anonKey }, { fetch = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage } = {}) {
   const base = url.replace(/\/+$/, ''), KEY = `sb-${new URL(base).hostname.split('.')[0]}-auth-token`;   // same name as Bookings and Restobar use
-  let session = null, refreshing = null;
-  try { session = JSON.parse(storage.getItem(KEY) || 'null'); } catch { session = null; }
+  const stored = () => { try { return JSON.parse(storage.getItem(KEY) || 'null'); } catch { return null; } };
+  let session = stored(), refreshing = null;
 
   function keep(s) {
     session = s && s.access_token ? { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || Math.floor(Date.now() / 1000) + (s.expires_in || 3600), user: s.user || session?.user || null } : null;
     try { session ? storage.setItem(KEY, JSON.stringify(session)) : storage.removeItem(KEY); } catch { /* private window: signed in until it closes */ }
   }
   async function http(path, { method = 'GET', body, token, headers = {} } = {}) {
-    let res;
+    let res, text;
     try {
       res = await fetch(base + path, { method, cache: 'no-store', signal: AbortSignal.timeout(20000),
         headers: { apikey: anonKey, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body && JSON.stringify(body) });
+      text = await res.text();                         // a connection lost halfway through the answer is still "no connection"
     } catch { throw new CloudError('No connection.', { network: true }); }
-    const text = await res.text();
     let data = null; try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
     if (!res.ok) throw new CloudError(data?.msg || data?.message || data?.error_description || `The server answered with an error (${res.status}).`,
       { status: res.status, code: data?.code || data?.error_code || '', network: res.status >= 500 || res.status === 429 });
@@ -28,10 +28,15 @@ export function createCloud({ url, anonKey }, { fetch = globalThis.fetch.bind(gl
   async function token() {
     if (!session) throw new CloudError('Sign in again.', { status: 401 });
     if (session.expires_at * 1000 > Date.now() + 60000) return session.access_token;
-    // One refresh at a time: the refresh token works once.
-    refreshing ||= http('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: session.refresh_token } })
-      .then(keep, (e) => { if (!e.network) keep(null); throw e.network ? e : new CloudError('Your sign-in expired.', { status: 401 }); })
-      .finally(() => { refreshing = null; });
+    // One refresh at a time: the refresh token works once. Another tab or iziker app may have used it already.
+    refreshing ||= (async () => {
+      const newer = () => { const s = stored(); if (!s?.access_token || s.access_token === session.access_token || s.user?.email !== session.user?.email || s.expires_at * 1000 < Date.now() + 60000) return false; session = s; return true; };
+      if (newer()) return;
+      try { keep(await http('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: session.refresh_token } })); } catch (e) {
+        if (e.network) throw e; if (newer()) return;
+        keep(null); throw new CloudError('Your sign-in expired.', { status: 401 });
+      }
+    })().finally(() => { refreshing = null; });
     await refreshing;
     return session.access_token;
   }

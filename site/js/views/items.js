@@ -44,11 +44,11 @@ export const items = {
   },
 };
 inputs['i-find'] = (el) => { f.t = el.value; redraw(); };
-changes['i-f'] = (el) => { f[el.dataset.k] = el.value; redraw(); };
+changes['i-f'] = (el) => { f[el.dataset.k] = el.value; history.replaceState(null, '', '#/items'); redraw(); };
 acts['i-s'] = (el) => { f.s = el.dataset.k; history.replaceState(null, '', '#/items'); app.render(); };
 acts['i-sort'] = (el) => { const k = el.dataset.k; f.dir = f.sort === k ? -f.dir : 1; f.sort = k; redraw(); document.querySelector(`[data-act=i-sort][data-k=${k}]`)?.focus(); };
 acts['i-clear'] = () => { Object.assign(f, { t: '', c: '', p: '', s: '' }); history.replaceState(null, '', '#/items'); app.render(); };
-export const itemsCsv = (rows = app.ov.rows) => csv.stringify([['name', (r) => r.item.name], ['sku', (r) => r.item.sku], ['barcode', (r) => r.item.barcode], ['category', (r) => r.item.cat], ['unit', (r) => r.item.unit], ['pack', (r) => r.item.pack || ''], ['cost', (r) => C.r4(r.stock.avg || r.item.cost || 0)],
+export const itemsCsv = (rows = app.ov.rows) => csv.stringify([['name', (r) => r.item.name], ['sku', (r) => r.item.sku], ['barcode', (r) => r.item.barcode], ['category', (r) => r.item.cat], ['unit', (r) => r.item.unit], ['pack', (r) => r.item.pack || ''], ['cost', (r) => C.r4(r.stock.avg || r.item.cost || 0) || ''],
   ['supplier', (r) => app.state.suppliers[r.item.supplier]?.name], ['min', (r) => r.item.min ?? ''], ['max', (r) => r.item.max ?? ''], ['in stock', (r) => r.stock.total], ['value', (r) => Math.round(r.stock.value * 100) / 100], ['reorder at', (r) => r.plan.point], ['to order', (r) => r.plan.order]], rows);
 acts['i-csv'] = () => download(`stocki-items-${C.dayKey(Date.now())}.csv`, itemsCsv(list()));
 export function labels(rows) {
@@ -90,7 +90,7 @@ const n = (v, name, { min = 0, whole } = {}) => {
   return whole ? Math.round(x) : x;
 };
 export function itemForm(it) {
-  const isNew = !it, st = app.state; it ||= { unit: 'pc', home: app.places[0]?.id, whole: true };
+  const isNew = !it, st = app.state, held = app.hold('items', it?.id); it ||= { unit: 'pc', home: app.places[0]?.id, whole: true };
   const units = ['pc', 'kg', 'g', 'l', 'ml', 'bottle', 'can', 'box', 'pack', 'bag', 'm', 'pair'], hasStock = !isNew && C.stockOf(app.ov.proj, it.id).total !== 0;
   dialog({
     title: isNew ? 'Add an item' : 'Edit item', wide: true, ok: isNew ? 'Add item' : 'Save',
@@ -101,13 +101,13 @@ export function itemForm(it) {
       ${field({ label: 'Code (SKU)', name: 'sku', value: it.sku, attrs: 'maxlength="40"' })}${field({ label: 'Barcode', name: 'barcode', value: it.barcode, attrs: 'maxlength="60"', hint: 'Click here and scan with a hand scanner.' })}
       ${field({ label: 'Usual place', name: 'home', value: it.home, options: [['', 'None'], ...app.places.map((l) => [l.id, l.name])] })}${field({ label: 'Supplier', name: 'supplier', value: it.supplier, options: [['', 'None'], ...Object.values(st.suppliers).map((x) => [x.id, x.name])] })}
       <h3>Buying</h3>${field({ label: 'Bought in packs of', name: 'pack', type: 'num', value: it.pack ?? '', hint: 'Leave empty if you buy single units.' })}${field({ label: 'Pack is called', name: 'packName', value: it.packName, attrs: 'placeholder="case, box, crate" maxlength="20"' })}
-      ${field({ label: 'Cost per unit', name: 'cost', type: 'num', value: it.cost ?? '', suffix: app.ov.settings.currency, hint: 'Without VAT.' })}${field({ label: 'Delivery takes', name: 'lead', type: 'num', value: it.lead ?? '', suffix: 'days', hint: 'Empty: the supplier’s usual time.' })}
+      ${field({ label: 'Cost per unit', name: 'cost', type: 'num', value: it.cost || '', suffix: app.ov.settings.currency, hint: 'Without VAT.' })}${field({ label: 'Delivery takes', name: 'lead', type: 'num', value: it.lead ?? '', suffix: 'days', hint: 'Empty: the supplier’s usual time.' })}
       <h3>When to order</h3>${field({ label: 'Minimum', name: 'min', type: 'num', value: it.min ?? '', hint: 'Empty: Stocki works it out from use.' })}${field({ label: 'Maximum', name: 'max', type: 'num', value: it.max ?? '', hint: 'Orders fill up to here.' })}
       ${field({ label: 'Track expiry dates and batches', name: 'lots', type: 'check', value: it.lots, hint: 'Asks for a date with every delivery and uses the oldest first.', wide: true })}${field({ label: 'Order whole units only', name: 'whole', type: 'check', value: it.whole !== false, wide: true })}
       ${isNew && html`<h3>What you have now</h3>${field({ label: 'In stock', name: 'have', type: 'num', hint: 'Goes to the usual place.' })}${field({ label: 'Use by', name: 'exp', type: 'date' })}`}${field({ label: 'Note', name: 'note', type: 'textarea', value: it.note, wide: true, attrs: 'maxlength="500"' })}</div>`,
     submit(v) {
       const d = { ...it, id: it.id || C.uid('it-'), name: v.name, cat: v.cat, unit: v.unit, sku: v.sku, barcode: v.barcode, home: v.home, supplier: v.supplier, packName: v.packName, lots: v.lots, whole: v.whole, note: v.note,
-        pack: n(v.pack, 'Pack size'), cost: n(v.cost, 'Cost') ?? 0, lead: n(v.lead, 'Delivery time', { whole: true }), min: n(v.min, 'Minimum'), max: n(v.max, 'Maximum') };
+        pack: n(v.pack, 'Pack size'), cost: n(v.cost, 'Cost'), lead: n(v.lead, 'Delivery time', { whole: true }), min: n(v.min, 'Minimum'), max: n(v.max, 'Maximum') };
       for (const [k, t] of [['sku', 'code'], ['barcode', 'barcode']]) { const o = d[k] && Object.values(st.items).find((x) => x.id !== d.id && x[k] === d[k]); if (o) throw new Error(`${o.name} already has this ${t}.`); }
       if (d.min != null && d.max != null && d.max < d.min) throw new Error('The maximum must be above the minimum.');
       const start = isNew ? n(v.have, 'In stock') : null; let moves = [];
@@ -116,7 +116,7 @@ export function itemForm(it) {
         if (d.lots && !v.exp) throw new Error('Enter the use-by date of the stock you have.');
         moves = C.record({ type: 'opening', loc: d.home, by: app.by, note: 'Opening stock', lines: [{ item: d.id, qty: start, cost: d.cost, exp: d.lots ? v.exp : '' }] }, { ...app.ctx(), items: { ...st.items, [d.id]: d } });
       }
-      app.save({ docs: [{ coll: 'items', id: d.id, data: d }], moves });
+      app.save({ docs: [{ coll: 'items', id: d.id, ...held, data: d }], moves });
       toast(isNew ? `${d.name} added.` : 'Saved.');
     },
   });
@@ -124,7 +124,7 @@ export function itemForm(it) {
 acts['item-new'] = () => itemForm();
 acts['item-edit'] = (el) => itemForm(app.state.items[el.dataset.id]);
 acts['item-off'] = (el) => {
-  const it = app.item(el.dataset.id), left = C.stockOf(app.ov.proj, it.id).total; el.closest('dialog').close();
+  const it = app.item(el.dataset.id), left = C.stockOf(app.ov.proj, it.id).total, held = app.hold('items', it.id); el.closest('dialog').close();
   if (it.off) { app.put('items', { ...it, off: false }); toast(`${it.name} is back.`); return; }
-  confirm(`Archive ${it.name}?`, `${left ? `There is still ${qty(left, it)} in stock. ` : ''}It disappears from lists and orders. Its history stays, and you can bring it back.`, 'Archive', () => { app.put('items', { ...it, off: true }); go('#/items'); });
+  confirm(`Archive ${it.name}?`, `${left ? `There is still ${qty(left, it)} in stock. ` : ''}It disappears from lists and orders. Its history stays, and you can bring it back.`, 'Archive', () => { app.put('items', { ...it, off: true }, held); go('#/items'); });
 };

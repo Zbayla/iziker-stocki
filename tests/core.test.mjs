@@ -156,3 +156,20 @@ test('Code 128 table is sound and the check digit is right', () => {
   assert.deepEqual(bar.codes('PJJ123C').slice(-2), [55, 106]);
   assert.throws(() => bar.svg('ő'));
 });
+
+/* ---------- found in review ---------- */
+test('undoing a wrong delivery after some was used leaves the right average cost', () => {
+  const a = stocked(), b = rec({ type: 'receive', ts: NOW + 1, lines: [{ item: 'gin', qty: 10, cost: 99 }] }, a);
+  const c = rec({ type: 'use', ts: NOW + 2, lines: [{ item: 'gin', qty: 5 }] }, [...a, ...b]), r = C.undo(b, [...a, ...b, ...c], { ts: NOW + 3 });
+  const s = C.project([...a, ...b, ...c, ...r]).get('gin'); assert.equal(s.total, 5); assert.equal(s.avg, 12); assert.equal(s.value, 60);
+});
+test('an unknown price is not a free item', () => {
+  const a = rec({ type: 'opening', lines: [{ item: 'gin', qty: 4 }] }); assert.equal(a[0].cost, null);
+  const s = C.project([...a, ...rec({ type: 'receive', ts: NOW + 1, lines: [{ item: 'gin', qty: 6, cost: 15 }] }, a)]).get('gin'); assert.equal(s.avg, 15);
+  assert.equal(C.price({ cost: 0 }, s), 15); assert.equal(C.price({ cost: null }, null), null); assert.equal(C.price({ cost: 9 }, s), 9);
+});
+test('files: a thousands mark is understood from the rest of the file, or asked about', () => {
+  assert.equal(C.decimalMark(['3.5', '1,200']), '.'); assert.equal(C.decimalMark(['3,5']), ','); assert.equal(C.decimalMark(['1,200', '7']), ''); assert.equal(C.decimalMark(['1.5', '1,5']), '');
+  assert.equal(C.decimalMark(['1,200.50']), '.'); assert.equal(C.decimalMark(['1,200,300']), '.'); assert.equal(C.decimalMark(['0.125']), '.');
+  assert.equal(C.numIn('1,200', '.'), 1200); assert.equal(C.numIn('1,200', ','), 1.2); assert.ok(Number.isNaN(C.numIn('1,200', ''))); assert.equal(C.numIn('12,5', ''), 12.5);
+});

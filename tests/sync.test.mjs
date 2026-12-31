@@ -8,7 +8,7 @@ import { createStore, memoryKv } from '../site/js/store.js';
 import { demo } from '../site/js/demo.js';
 import * as C from '../site/js/core.js';
 
-let db, offline = false, loseAnswer = false;
+let db, offline = false, loseAnswer = false, breakPull = false;
 const file = (n) => readFileSync(new URL('../supabase/' + n, import.meta.url), 'utf8');
 const answer = (status, data) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 let chain = Promise.resolve();
@@ -22,6 +22,7 @@ async function serve(url, { headers, body }) {
   try {
     const name = u.pathname.split('/').pop();
     if (name === 'stk_push') { await db.query('select public.stk_push($1::jsonb)', [JSON.stringify(b.p)]); if (loseAnswer) { loseAnswer = false; throw new TypeError('lost'); } return answer(200, 1); }
+    if (breakPull && name === 'stk_moves') throw new TypeError('network');
     let where = 'true'; const seq = u.searchParams.get('seq'), or = u.searchParams.get('or');
     if (seq) where = `seq > ${+seq.slice(3)}`;
     if (or) { const [, s, , id] = or.match(/^\(seq\.gt\.(\d+),and\(seq\.eq\.(\d+),id\.gt\."(.*)"\)\)$/); where = `(seq > ${s} or (seq = ${s} and id > '${id}'))`; }
@@ -99,4 +100,61 @@ test('an action the role does not allow is taken back, later work stays', async 
 test('wrong password gives a clear error and no session', async () => {
   const cloud = createCloud({ url: 'https://test.supabase.co', anonKey: 'k' }, { fetch, storage: box() });
   await assert.rejects(cloud.signIn('owner@example.com', 'wrong'), (e) => e.code === 'invalid_credentials'); assert.equal(cloud.signedIn, false);
+});
+
+/* ---------- found in review ---------- */
+const po = (id, x = {}) => ({ coll: 'pos', id, data: { id, no: id, status: 'sent', loc: 'loc-bar', lines: [{ item: 'it-gin', qty: 8, cost: 15 }], ...x } });
+const take = (s, id, n) => { const r = C.receive(s.state.pos[id], [{ line: 0, qty: n }], { proj: C.project(s.state.moves), items: s.state.items, by: 'x' }); s.commit({ docs: [{ coll: 'pos', id, data: r.po }], moves: r.moves }); };
+
+test('two queued changes built on each other fall together: a colleague is never overwritten by a guess', async () => {
+  const a = await device('owner@example.com'); a.commit({ docs: [po('po-2')] }); await a.sync();
+  const b = await device('sam@example.com'), had = total(a, 'it-gin');
+  offline = true; take(b, 'po-2', 5); take(b, 'po-2', 3); move(b, 'sale', 'it-gin', 1); await b.sync(); offline = false;
+  a.commit({ docs: [{ coll: 'pos', id: 'po-2', data: { ...a.state.pos['po-2'], note: 'Leave at the back door' } }] }); await a.sync();
+  await b.sync(); await a.sync();
+  assert.equal(b.notes.length, 1); assert.match(b.notes[0], /2 changes were/);
+  for (const s of [a, b]) { assert.equal(s.state.pos['po-2'].note, 'Leave at the back door'); assert.equal(s.state.pos['po-2'].status, 'sent'); assert.equal(total(s, 'it-gin'), C.r4(had - 1)); }
+});
+test('the connection breaks during the download after a refusal: nothing refused stays, new work is kept', async () => {
+  const b = await device('sam@example.com'), had = total(b, 'it-gin'), items = Object.keys(b.state.items).length;
+  offline = true; b.commit({ docs: [{ coll: 'items', id: 'it-gin', data: { ...b.state.items['it-gin'], name: 'Hacked' } }], moves: C.record({ type: 'sale', loc: 'loc-bar', by: '', lines: [{ item: 'it-gin', qty: 1 }] }, { proj: C.project(b.state.moves), items: b.state.items }) });
+  offline = false; breakPull = true; await b.sync();
+  assert.equal(b.status, 'offline'); assert.equal(total(b, 'it-gin'), had); assert.equal(Object.keys(b.state.items).length, items);
+  move(b, 'sale', 'it-gin', 1); await b.sync(); assert.equal(total(b, 'it-gin'), C.r4(had - 1));
+  breakPull = false;
+  const again = await device('sam@example.com', b.kv);                       // also after a restart
+  assert.notEqual(again.state.items['it-gin'].name, 'Hacked'); assert.equal(total(again, 'it-gin'), C.r4(had - 1)); assert.equal(again.waiting, 0);
+});
+test('two people count together, and finishing on an old view is refused', async () => {
+  const a = await device('owner@example.com'), line = (item) => ({ item, lot: '', exp: '', counted: null, book: null });
+  a.commit({ docs: [{ coll: 'counts', id: 'cnt-1', data: { id: 'cnt-1', no: 'SC-1', loc: 'loc-bar', status: 'open', lines: [line('it-gin'), line('it-tonic'), line('it-milk')] } }] }); await a.sync();
+  const b = await device('sam@example.com'), put = (s, i, n) => s.commit({ docs: [{ coll: 'counts', id: 'cnt-1', patch: { line: i, counted: n, book: 1 } }] });
+  offline = true; put(a, 0, 4); put(b, 1, 9); put(b, 2, 2); await a.sync(); await b.sync(); offline = false;
+  await b.sync();
+  a.commit({ docs: [{ coll: 'counts', id: 'cnt-1', data: { ...a.state.counts['cnt-1'], status: 'posted' } }] }); await a.sync(); await b.sync();
+  assert.match(a.notes[0], /Someone else/);
+  for (const s of [a, b]) { assert.deepEqual(s.state.counts['cnt-1'].lines.map((l) => l.counted), [4, 9, 2]); assert.equal(s.state.counts['cnt-1'].status, 'open'); }
+  assert.equal(b.notes.length, 0);
+  a.commit({ docs: [{ coll: 'counts', id: 'cnt-1', base: a.rev('counts', 'cnt-1'), data: { ...a.state.counts['cnt-1'], status: 'posted' } }] }); await a.sync(); await b.sync();
+  assert.equal(b.state.counts['cnt-1'].status, 'posted'); put(b, 0, 7); await b.sync();
+  assert.match(b.notes[0], /already finished/); assert.equal(b.state.counts['cnt-1'].lines[0].counted, 4);
+});
+test('a form that was opened before a change cannot save over it', async () => {
+  const a = await device('owner@example.com'), b = await device('sam@example.com');
+  a.commit({ docs: [po('po-3')] }); await a.sync(); await b.sync();
+  const base = a.rev('pos', 'po-3'), seen = a.state.pos['po-3'];
+  take(b, 'po-3', 8); await b.sync(); await a.sync();
+  assert.throws(() => a.commit({ docs: [{ coll: 'pos', id: 'po-3', base, data: { ...seen, status: 'cancelled' } }] }), /Someone else changed this/);
+  assert.equal(a.state.pos['po-3'].status, 'received');
+});
+test('an answer cut off halfway is "no connection", not "not saved"', async () => {
+  const s = box(), cut = { ok: true, status: 200, text: async () => { throw new TypeError('aborted'); } };
+  const cloud = createCloud({ url: 'https://test.supabase.co', anonKey: 'k' }, { fetch: async () => cut, storage: s });
+  await assert.rejects(cloud.signIn('a@example.com', 'right'), (e) => e.network === true);
+});
+test('a second tab that already renewed the sign-in is followed, not signed out', async () => {
+  const s = box(), old = { access_token: 'a1', refresh_token: 'r1', expires_at: 1, user: { email: 'a@example.com' } }, KEY = 'sb-test-auth-token'; s.setItem(KEY, JSON.stringify(old));
+  let used = '';
+  const cloud = createCloud({ url: 'https://test.supabase.co', anonKey: 'k' }, { storage: s, fetch: async (u, o) => { if (u.includes('/token')) { s.setItem(KEY, JSON.stringify({ ...old, access_token: 'a2', refresh_token: 'r2', expires_at: 9e9 })); return answer(400, { msg: 'Already Used' }); } used = o.headers.Authorization; return answer(200, []); } });
+  await cloud.pullDocs(0, () => {}); assert.equal(used, 'Bearer a2'); assert.ok(s.getItem(KEY));
 });

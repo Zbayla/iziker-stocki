@@ -92,10 +92,12 @@ create or replace function public.stk_po_core(d jsonb) returns jsonb language sq
 
 -- One saved action: all of it is stored, or none of it.
 -- p = { docs: [{coll, id, base, data, deleted}], moves: [...] }. base is the version the person was looking at.
+-- A line of a stock count comes as { coll: 'counts', id, patch: { line, counted, book } } instead.
 create or replace function public.stk_push(p jsonb) returns bigint language plpgsql security definer set search_path = '' as $$
 declare
   v_org uuid := public.stk_org(); v_role text := public.stk_role(); v_mail text := public.stk_email();
   v_boss boolean := v_role in ('owner','manager'); v_seq bigint; d jsonb; m jsonb; cur public.stk_docs;
+  v_line int; v_new jsonb;
 begin
   if v_org is null or v_role not in ('owner','manager','staff') then
     raise exception 'You can look, but not change anything.' using errcode = '42501'; end if;
@@ -112,6 +114,22 @@ begin
   for d in select * from jsonb_array_elements(coalesce(p -> 'docs', '[]')) loop
     cur := null;
     select * into cur from public.stk_docs where org = v_org and coll = d ->> 'coll' and id = d ->> 'id';
+    -- One line of an open stock count. Needs no version, so several people can count together.
+    if d ? 'patch' then
+      v_line := (d -> 'patch' ->> 'line')::int;
+      if d ->> 'coll' <> 'counts' or cur.id is null or cur.deleted or cur.data ->> 'status' is distinct from 'open' then
+        raise exception 'This count is already finished.' using errcode = '22023'; end if;
+      if v_line is null or v_line < 0 or cur.data -> 'lines' -> v_line is null
+         or coalesce((d -> 'patch' ->> 'counted')::numeric, 0) < 0 or (d -> 'patch' ->> 'book')::numeric = 'NaN' or (d -> 'patch' ->> 'counted')::numeric = 'NaN' then
+        raise exception 'Wrong line in this count.' using errcode = '22023'; end if;
+      v_new := jsonb_set(cur.data, array['lines', v_line::text], (cur.data -> 'lines' -> v_line)
+        || jsonb_build_object('counted', (d -> 'patch' ->> 'counted')::numeric, 'book', (d -> 'patch' ->> 'book')::numeric));
+      if v_new <> cur.data then
+        update public.stk_docs set data = v_new, rev = rev + 1, seq = v_seq, updated_at = now(), updated_by = v_mail
+        where org = v_org and coll = 'counts' and id = cur.id;
+      end if;
+      continue;
+    end if;
     if coalesce(cur.rev, 0) <> coalesce((d ->> 'base')::int, 0) then
       if cur.data = d -> 'data' and cur.rev = (d ->> 'base')::int + 1 and cur.updated_by = v_mail then continue; end if;  -- same change again
       raise exception 'Someone else changed this at the same time.' using errcode = 'PT409';
@@ -146,6 +164,10 @@ begin
       nullif(m ->> 'po', ''), (m ->> 'line')::int, coalesce(m ->> 'reason', ''), coalesce(m ->> 'note', ''),
       coalesce((select nullif(name, '') from public.stk_members where email = v_mail), v_mail), v_mail, v_seq);
   end loop;
+  -- A transfer only moves stock: what leaves one place arrives in exactly one other.
+  if exists (select 1 from public.stk_moves where org = v_org and seq = v_seq and type = 'transfer' and rev is null
+             group by ref, item, lot, exp having sum(qty) <> 0 or count(distinct loc) <> 2) then
+    raise exception 'Both sides of a transfer must match.' using errcode = '22023'; end if;
   return v_seq;
 end $$;
 

@@ -15,7 +15,7 @@ export default {
   },
 };
 acts['rec-edit'] = (el) => {
-  const r = app.state.recipes[el.dataset.id] || { lines: [{}, {}, {}], yield: 1 }, isNew = !r.id;
+  const r = app.state.recipes[el.dataset.id] || { lines: [{}, {}, {}], yield: 1 }, isNew = !r.id, held = app.hold('recipes', r.id);
   const opts = [['', 'Choose an item'], ...app.ov.rows.map((x) => [x.item.id, `${x.item.name} (${x.item.unit})`])];
   const row = (l = {}) => html`<li style="grid-template-columns:1fr 110px auto;padding:8px 10px;align-items:center"><select name="i" aria-label="Ingredient">${opts.map(([k, t]) => html`<option value="${k}" ${raw(k === (l.item || '') ? 'selected' : '')}>${t}</option>`)}</select><input name="q" inputmode="decimal" aria-label="Amount" placeholder="Amount" value="${l.qty ?? ''}"><button type="button" class="icb" data-rm aria-label="Remove ingredient">${icon('x')}</button></li>`;
   dialog({ title: isNew ? 'Add a recipe' : 'Edit recipe', wide: true, ok: isNew ? 'Add recipe' : 'Save', extra: !isNew && html`<button type="button" class="btn quiet" data-del>Delete</button>`,
@@ -24,7 +24,7 @@ acts['rec-edit'] = (el) => {
       d.addEventListener('click', (e) => {
         if (e.target.closest('[data-more]')) { d.querySelector('#rl').insertAdjacentHTML('beforeend', String(row())); d.querySelector('#rl li:last-child select').focus(); }
         if (e.target.closest('[data-rm]')) e.target.closest('li').remove();
-        if (e.target.closest('[data-del]')) { d.close(); confirm(`Delete ${r.name}?`, 'Past sales stay as they are.', 'Delete', () => { app.save({ docs: [{ coll: 'recipes', id: r.id, deleted: true }] }); }); }
+        if (e.target.closest('[data-del]')) { d.close(); confirm(`Delete ${r.name}?`, 'Past sales stay as they are.', 'Delete', () => { app.save({ docs: [{ ...held, deleted: true }] }); }); }
       });
     },
     submit(v, form) {
@@ -33,13 +33,16 @@ acts['rec-edit'] = (el) => {
       lines.forEach((l) => { if (!l.item) throw new Error('Choose an item for every amount.'); if (!(l.qty > 0)) throw new Error(`Enter how much ${app.item(l.item).name} goes in.`); });
       const price = v.price === '' ? 0 : C.num(v.price), y = C.num(v.yield);
       if (!(price >= 0)) throw new Error('Check the price.'); if (!(y > 0)) throw new Error('“Makes” must be above zero.');
-      app.put('recipes', { ...r, id: r.id || C.uid('rec-'), name: v.name, price, yield: y, lines: lines.map(({ item, qty: x }) => ({ item, qty: x })) }); toast('Saved.');
+      app.put('recipes', { ...r, id: r.id || C.uid('rec-'), name: v.name, price, yield: y, lines: lines.map(({ item, qty: x }) => ({ item, qty: x })) }, held); toast('Saved.');
     } });
 };
 /** Splits ingredients over the places they are in: first the usual place, then wherever there is more. */
 function sell(sold, ref) {
   const need = C.explode(sold, app.state.recipes), moves = [], short = [];
-  if (app.state.moves.some((m) => m.ref === ref)) throw new Error('This file was already imported.');
+  // After an undo the same file may come in again, under a new number.
+  const before = (list) => new Set(list.filter((m) => m.ref === ref || m.ref.startsWith(`${ref}.`)).map((m) => m.ref)).size;
+  if (before(C.effective(app.state.moves))) throw new Error('This file was already imported.');
+  if (before(app.state.moves)) ref += `.${before(app.state.moves) + 1}`;
   const by = {};
   for (const n of need) {
     const it = app.item(n.item), s = C.stockOf(app.ov.proj, n.item); let left = n.qty;
@@ -61,10 +64,10 @@ acts['rec-sell'] = () => {
     ready(d, form) {
       d.querySelector('[data-file]').addEventListener('click', async () => {
         const text = await pickFile('.csv,text/csv'); if (!text) return;
-        const rows = csv.parse(text), miss = []; let hit = 0; const sum = {};
-        rows.forEach((x) => { const name = x.name ?? x.item ?? x.product ?? '', n = C.num(x.qty ?? x.quantity ?? x.sold), r = list().find((y) => y.name.toLowerCase() === name.toLowerCase()); if (r && n > 0) { sum[r.id] = (sum[r.id] || 0) + n; hit++; } else if (name) miss.push(name); });
+        const rows = csv.parse(text), miss = [], sold = (x) => x.qty ?? x.quantity ?? x.sold, mark = C.decimalMark(rows.map(sold)), odd = []; let hit = 0; const sum = {};
+        rows.forEach((x) => { const name = x.name ?? x.item ?? x.product ?? '', n = C.numIn(sold(x), mark), r = list().find((y) => y.name.toLowerCase() === name.toLowerCase()); if (r && n > 0) { sum[r.id] = (sum[r.id] || 0) + n; hit++; } else if (r) { if (n !== 0) odd.push(`${r.name} “${sold(x) ?? ''}”`); } else if (name) miss.push(name); });
         Object.entries(sum).forEach(([id, n]) => { form.elements[id].value = C.r4(n); }); ref = await fileRef(text); file = hit > 0;
-        d.querySelector('#s-note').textContent = `${plural(hit, 'line')} read.${miss.length ? ` No recipe for: ${[...new Set(miss)].slice(0, 6).join(', ')}${miss.length > 6 ? '…' : ''}.` : ''}`;
+        d.querySelector('#s-note').textContent = `${plural(hit, 'line')} read.${miss.length ? ` No recipe for: ${[...new Set(miss)].slice(0, 6).join(', ')}${miss.length > 6 ? '…' : ''}.` : ''}${odd.length ? ` Number not clear, type it yourself: ${odd.slice(0, 6).join(', ')}.` : ''}`;
       });
     },
     submit(v) {

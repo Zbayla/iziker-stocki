@@ -116,3 +116,22 @@ test('balance view adds up and respects the business', async () => {
   assert.ok((await rows('boss@example.com', 'select * from public.stk_balance')).length > 0);
   assert.equal((await rows('rival@example.com', 'select * from public.stk_balance')).length, 0);
 });
+test('a transfer must arrive: staff cannot make stock vanish or appear with half of one', async () => {
+  await push('boss@example.com', { docs: [doc('locations', 'store', { name: 'Store' })] });
+  const half = (loc, qty, x = {}) => move({ type: 'transfer', loc, qty, ref: 'tr', ...x });
+  await assert.rejects(push('staff@example.com', { moves: [half('bar', -1)] }), /Both sides/);
+  await assert.rejects(push('staff@example.com', { moves: [half('bar', -1), half('store', 2)] }), /Both sides/);
+  await assert.rejects(push('staff@example.com', { moves: [half('bar', -1), half('bar', 1)] }), /Both sides/);
+  await push('staff@example.com', { moves: [half('bar', -1), half('store', 1)] });
+});
+test('a line of a count: only while it is open, only a line that exists, only in your business', async () => {
+  const line = (id, patch) => ({ docs: [{ coll: 'counts', id, patch }] });
+  await push('staff@example.com', { docs: [doc('counts', 'c9', { status: 'open', lines: [{ item: 'gin', counted: null, book: null }] })] });
+  await push('staff@example.com', line('c9', { line: 0, counted: 3, book: 5 }));
+  assert.deepEqual((await rows('staff@example.com', `select data->'lines'->0 l from public.stk_docs where id='c9'`))[0].l, { item: 'gin', counted: 3, book: 5 });
+  await assert.rejects(push('staff@example.com', line('c9', { line: 4, counted: 3, book: 5 })), /Wrong line/);
+  await assert.rejects(push('staff@example.com', line('c9', { line: 0, counted: -3, book: 5 })), /Wrong line/);
+  await assert.rejects(push('look@example.com', line('c9', { line: 0, counted: 1, book: 1 })), /not change anything/);
+  await assert.rejects(push('rival@example.com', line('c9', { line: 0, counted: 1, book: 1 })), /already finished/);
+  await assert.rejects(push('boss@example.com', { docs: [{ coll: 'items', id: 'gin', patch: { line: 0 } }] }), /already finished/);
+});

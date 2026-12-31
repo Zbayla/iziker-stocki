@@ -54,14 +54,14 @@ export function saveSettings(form) {
 }
 changes.theme = (el) => { try { localStorage.setItem('stocki-theme', el.value); } catch { /* until reload */ } document.documentElement.dataset.theme = el.value === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : el.value; app.render(); };
 acts['loc-edit'] = (el) => {
-  const l = app.state.locations[el.dataset.id] || {}, has = l.id && app.ov.rows.some((r) => r.stock.byLoc[l.id]);
+  const l = app.state.locations[el.dataset.id] || {}, held = app.hold('locations', l.id), has = l.id && app.ov.rows.some((r) => r.stock.byLoc[l.id]);
   dialog({ title: l.id ? 'Edit place' : 'Add a place', body: html`<div class="form">${field({ label: 'Name', name: 'name', value: l.name, required: true, wide: true, attrs: 'autofocus maxlength="60"' })}${l.id && field({ label: 'Archived', name: 'off', type: 'check', value: l.off, wide: true, hint: has ? 'Move its stock somewhere else first.' : 'Hides it from lists.' })}</div>`,
-    submit(v) { if (v.off && has) throw new Error('There is still stock in this place. Transfer it first.'); app.put('locations', { ...l, id: l.id || C.uid('loc-'), name: v.name, off: !!v.off }); } });
+    submit(v) { if (v.off && has) throw new Error('There is still stock in this place. Transfer it first.'); app.put('locations', { ...l, id: l.id || C.uid('loc-'), name: v.name, off: !!v.off }, held); } });
 };
 acts['sup-edit'] = (el) => {
-  const s = app.state.suppliers[el.dataset.id] || { lead: 3 };
+  const s = app.state.suppliers[el.dataset.id] || { lead: 3 }, held = app.hold('suppliers', s.id);
   dialog({ title: s.id ? 'Edit supplier' : 'Add a supplier', body: html`<div class="form">${field({ label: 'Name', name: 'name', value: s.name, required: true, wide: true, attrs: 'autofocus maxlength="80"' })}${field({ label: 'Email for orders', name: 'email', type: 'email', value: s.email })}${field({ label: 'Phone', name: 'phone', type: 'tel', value: s.phone })}${field({ label: 'Delivers in', name: 'lead', type: 'num', value: s.lead, suffix: 'days' })}${field({ label: 'Minimum order', name: 'minOrder', type: 'num', value: s.minOrder || '', suffix: app.ov.settings.currency })}${field({ label: 'Note', name: 'note', type: 'textarea', value: s.note, wide: true, attrs: 'maxlength="500"' })}</div>`,
-    submit(v) { const lead = C.num(v.lead), min = v.minOrder === '' ? 0 : C.num(v.minOrder); if (!(lead >= 0 && lead <= 365)) throw new Error('Delivers in: enter 0 to 365 days.'); if (!(min >= 0)) throw new Error('Check the minimum order.'); app.put('suppliers', { ...s, ...v, id: s.id || C.uid('sup-'), lead: Math.round(lead), minOrder: min }); } });
+    submit(v) { const lead = C.num(v.lead), min = v.minOrder === '' ? 0 : C.num(v.minOrder); if (!(lead >= 0 && lead <= 365)) throw new Error('Delivers in: enter 0 to 365 days.'); if (!(min >= 0)) throw new Error('Check the minimum order.'); app.put('suppliers', { ...s, ...v, id: s.id || C.uid('sup-'), lead: Math.round(lead), minOrder: min }, held); } });
 };
 acts['team-edit'] = (el) => {
   const m = (app.me.members || []).find((x) => x.email === el.dataset.id) || { role: 'staff' }, save = async (...a) => { await app.cloud.setMember(...a); Object.assign(app.me, await app.cloud.me()); app.render(); };
@@ -78,15 +78,16 @@ function isoDate(s) {
 export function readItems(rows, st, places) {
   const docs = [], start = [], bad = [], made = {}, have = Object.values(st.items), sup = Object.values(st.suppliers), locs = [...places]; let fresh = 0;
   const named = (list, coll, prefix, name, extra) => { if (!name) return ''; let x = list.find((y) => y.name.toLowerCase() === name.toLowerCase()); if (!x) { x = { id: C.uid(prefix), name, ...extra }; list.push(x); docs.push({ coll, id: x.id, data: x }); } return x.id; };
+  const mark = C.decimalMark(rows.flatMap((r) => ['pack', 'pack size', 'cost', 'price', 'min', 'minimum', 'max', 'maximum', 'in stock', 'stock', 'qty', 'quantity'].map((k) => r[k])));
   rows.forEach((r, i) => {
     const name = pick(r, 'name', 'item', 'product'), at = `Row ${i + 2}`; if (!name) { bad.push(`${at}: no name.`); return; }
     const sku = pick(r, 'sku', 'code'), old = have.find((x) => sku && x.sku === sku) || have.find((x) => x.name.toLowerCase() === name.toLowerCase());
-    const n = (...k) => { const v = pick(r, ...k); if (v === '') return null; const x = C.num(v); if (!(x >= 0)) { bad.push(`${at}, ${name}: “${v}” is not a number.`); return null; } return x; };
+    const n = (...k) => { const v = pick(r, ...k); if (v === '') return null; const x = C.numIn(v, mark); if (!(x >= 0)) { bad.push(C.num(v) >= 0 ? `${at}, ${name}: “${v}” can be read in two ways. Write it without a thousands mark.` : `${at}, ${name}: “${v}” is not a number.`); return null; } return x; };
     const exp = isoDate(pick(r, 'use by', 'expiry', 'exp')); if (exp === null) { bad.push(`${at}, ${name}: write the date as 2027-01-31.`); return; }
-    if (made[name.toLowerCase()]) { bad.push(`${at}: ${name} is in the file twice.`); return; } made[name.toLowerCase()] = 1;
+    const same = [name.toLowerCase(), sku && `code ${sku}`, old && `id ${old.id}`].filter(Boolean); if (same.some((k) => made[k])) { bad.push(`${at}: ${name} is in the file twice, or shares its code with another row.`); return; } same.forEach((k) => { made[k] = 1; });
     const keep = (v, k, d) => v ?? old?.[k] ?? d, txt = (v, k, d = '') => v || old?.[k] || d;
     const home = named(locs, 'locations', 'loc-', pick(r, 'place', 'location'), {}) || old?.home || locs[0]?.id || '';
-    const it = { ...old, id: old?.id || C.uid('it-'), name, sku: sku || old?.sku || '', barcode: txt(pick(r, 'barcode', 'ean'), 'barcode'), cat: txt(pick(r, 'category', 'cat'), 'cat'), unit: old?.unit || pick(r, 'unit') || 'pc', pack: keep(n('pack', 'pack size') || null, 'pack', null), packName: old?.packName || '', cost: keep(n('cost', 'price'), 'cost', 0), min: keep(n('min', 'minimum'), 'min', null), max: keep(n('max', 'maximum'), 'max', null), supplier: named(sup, 'suppliers', 'sup-', pick(r, 'supplier'), { lead: 3, email: '', phone: '', minOrder: 0, note: '' }) || old?.supplier || '', home, lots: old?.lots || !!exp, whole: old?.whole ?? !['kg', 'l', 'm', 'g', 'ml'].includes((pick(r, 'unit') || 'pc').toLowerCase()) };
+    const it = { ...old, id: old?.id || C.uid('it-'), name, sku: sku || old?.sku || '', barcode: txt(pick(r, 'barcode', 'ean'), 'barcode'), cat: txt(pick(r, 'category', 'cat'), 'cat'), unit: old?.unit || pick(r, 'unit') || 'pc', pack: keep(n('pack', 'pack size') || null, 'pack', null), packName: old?.packName || '', cost: keep(n('cost', 'price'), 'cost', null), min: keep(n('min', 'minimum'), 'min', null), max: keep(n('max', 'maximum'), 'max', null), supplier: named(sup, 'suppliers', 'sup-', pick(r, 'supplier'), { lead: 3, email: '', phone: '', minOrder: 0, note: '' }) || old?.supplier || '', home, lots: old?.lots || !!exp, whole: old?.whole ?? !['kg', 'l', 'm', 'g', 'ml'].includes((pick(r, 'unit') || 'pc').toLowerCase()) };
     docs.push({ coll: 'items', id: it.id, data: it }); if (!old) { fresh++; const q = n('in stock', 'stock', 'qty', 'quantity'); if (q) start.push({ loc: home, item: it, qty: q, cost: it.cost, exp: it.lots ? exp : '' }); }
   });
   return { docs, start, bad, fresh, changed: docs.filter((d) => d.coll === 'items').length - fresh };

@@ -46,20 +46,40 @@ export function num(v) {
   return /^[-+]?(\d+\.?\d*|\.\d+)$/.test(s) ? parseFloat(s) : NaN;
 }
 
+/** Which decimal mark a file uses: "." or ",", or "" when nothing in it tells. "1,200" alone could be 1200 or 1.2. */
+const unclear = (s) => /^[-+]?[1-9]\d{0,2}[.,]\d{3}$/.test(s);
+export function decimalMark(values) {
+  const seen = new Set();
+  for (const v of values) {
+    const s = String(v ?? '').replace(/[\s\u00a0\u202f']/g, ''), marks = s.match(/[.,]/g);
+    if (!marks || unclear(s) || !Number.isFinite(num(s))) continue;
+    const last = marks[marks.length - 1];
+    seen.add(marks.length > 1 && marks.every((m) => m === last) ? (last === ',' ? '.' : ',') : last);
+  }
+  return seen.size === 1 ? [...seen][0] : '';
+}
+/** num() for files: NaN when it cannot be told what was meant. */
+export function numIn(v, mark) {
+  const s = String(v ?? '').replace(/[\s\u00a0\u202f']/g, '');
+  if (!unclear(s)) return num(s);
+  return !mark ? NaN : s.includes(mark) ? num(s) : num(s.replace(/[.,]/, ''));
+}
+
 export const sortMoves = (moves) => [...moves].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 export const lotKey = (loc, lot, exp) => `${loc}|${lot || ''}|${exp || ''}`;
 
 /** Movements -> stock per item: total, per place, per batch, average cost and value. */
 export function project(moves) {
-  const out = new Map();
+  const out = new Map(), undone = new Set(), wrong = {};   // wrong: received by mistake and undone later
+  for (const m of moves) if (m.rev) undone.add(m.rev);
   for (const m of sortMoves(moves)) {
     let s = out.get(m.item);
     if (!s) out.set(m.item, s = { total: 0, byLoc: {}, lots: new Map(), avg: 0, value: 0, first: m.ts, last: m.ts });
     const next = r4(s.total + m.qty);
-    // Only bought-in stock changes the average cost. Undoing a delivery takes its cost out again.
-    if ((m.type === 'receive' || m.type === 'opening') && m.cost != null) {
-      if (m.qty > 0) s.avg = s.total <= 0 ? m.cost : (s.total * s.avg + m.qty * m.cost) / (s.total + m.qty);
-      else if (next > 0) s.avg = Math.max(0, (s.total * s.avg + m.qty * m.cost) / next);
+    // Only bought-in stock changes the average cost. A delivery that was undone never did.
+    if (m.type === 'receive' || m.type === 'opening') {
+      if (m.rev || undone.has(m.id)) wrong[m.item] = r4((wrong[m.item] || 0) + m.qty);
+      else if (m.cost != null) { const had = r4(s.total - (wrong[m.item] || 0)); s.avg = had <= 0 || !s.avg ? m.cost : (had * s.avg + m.qty * m.cost) / (had + m.qty); }
     }
     s.total = next;
     s.byLoc[m.loc] = r4((s.byLoc[m.loc] || 0) + m.qty);
@@ -125,7 +145,7 @@ export function record({ type, loc, to, lines, note = '', reason = '', ts = Date
   for (const l of good) {
     const s = live(l.item), avg = s.avg || items[l.item].cost || 0, extra = l.line != null ? { line: l.line } : {};
     if (!outgoing(type, l.qty)) {
-      push({ item: l.item, loc, qty: r4(l.qty), cost: l.cost ?? avg, lot: l.lot || '', exp: l.exp || '', ...extra });
+      push({ item: l.item, loc, qty: r4(l.qty), cost: l.cost ?? (avg || null), lot: l.lot || '', exp: l.exp || '', ...extra });
       continue;
     }
     const q = Math.abs(l.qty);
@@ -233,14 +253,17 @@ export function expiring(proj, items, days, now = Date.now()) {
   return out.sort((a, b) => a.left - b.left || b.value - a.value);
 }
 
+/** What a unit costs to buy: the item's price, else what was paid so far, else null. An empty price is not a free item. */
+export const price = (item, stock) => item.cost || (stock?.avg ? r4(stock.avg) : null);
+
 /** Suggested orders grouped by supplier. */
 export function suggestions(ov, suppliers) {
   const by = new Map();
   for (const r of ov.rows) if (r.plan.order > 0) {
     const id = suppliers[r.item.supplier] ? r.item.supplier : '';
     if (!by.has(id)) by.set(id, { supplier: suppliers[id] || null, lines: [], total: 0 });
-    const g = by.get(id), cost = r.item.cost ?? r.stock.avg ?? 0;
-    g.lines.push({ item: r.item, qty: r.plan.order, cost, plan: r.plan, stock: r.stock }); g.total += r.plan.order * cost;
+    const g = by.get(id), cost = price(r.item, r.stock);
+    g.lines.push({ item: r.item, qty: r.plan.order, cost, plan: r.plan, stock: r.stock }); g.total += r.plan.order * (cost || 0);
   }
   return [...by.values()].sort((a, b) => b.total - a.total);
 }

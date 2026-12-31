@@ -20,7 +20,9 @@ export const app = {
   can(what) { return C.can(this.me.role, what); },
   ctx() { return { proj: this.ov.proj, items: this.state.items, allowNegative: this.ov.settings.allowNegative, by: this.by }; },
   save(action) { return this.store.commit(action); },
-  put(coll, data) { return this.save({ docs: [{ coll, id: data.id, data }] }); },
+  put(coll, data, held = {}) { return this.save({ docs: [{ coll, id: data.id, ...held, data }] }); },
+  /** The version a form was opened with. Saving with it fails when somebody changed the same thing meanwhile. */
+  hold(coll, id) { return id ? { coll, id, base: this.store.rev(coll, id) } : {}; },
   /** Records movements and offers to take them back. */
   record(entry, text) {
     const moves = C.record({ by: this.by, ...entry }, this.ctx());

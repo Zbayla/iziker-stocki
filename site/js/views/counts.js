@@ -46,12 +46,12 @@ changes['cnt-l'] = (el) => {
   const c = app.state.counts[el.dataset.id], i = +el.dataset.i, v = el.value.trim() === '' ? null : C.num(el.value);
   if (v !== null && !(v >= 0)) { el.setAttribute('aria-invalid', 'true'); toast('Enter a number of zero or more.', { tone: 'bad' }); return; }
   if (c.lines[i].counted === v) return;
-  app.put('counts', { ...c, lines: c.lines.map((l, n) => n === i ? { ...l, counted: v === null ? null : C.r4(v), book: v === null ? null : C.bookQty(app.ov.proj, app.state.items, c.loc, l) } : l) });
+  app.save({ docs: [{ coll: 'counts', id: c.id, patch: { line: i, counted: v === null ? null : C.r4(v), book: v === null ? null : C.bookQty(app.ov.proj, app.state.items, c.loc, c.lines[i]) } }] });
 };
-acts['cnt-del'] = (el) => { const c = app.state.counts[el.dataset.id]; confirm('Discard this count?', 'The numbers typed so far are lost. Stock stays as it is.', 'Discard', () => { app.save({ docs: [{ coll: 'counts', id: c.id, deleted: true }] }); go('#/counts'); }); };
+acts['cnt-del'] = (el) => { const c = app.state.counts[el.dataset.id], held = app.hold('counts', c.id); confirm('Discard this count?', 'The numbers typed so far are lost. Stock stays as it is.', 'Discard', () => { app.save({ docs: [{ ...held, deleted: true }] }); go('#/counts'); }); };
 acts['cnt-done'] = (el) => {
-  const id = el.dataset.id, c = app.state.counts[id], r = C.countResult(c, app.ov.proj, app.state.items), missing = r.total - r.counted, off = r.counted - r.exact;
+  const id = el.dataset.id, c = app.state.counts[id], held = app.hold('counts', id), r = C.countResult(c, app.ov.proj, app.state.items), missing = r.total - r.counted, off = r.counted - r.exact;
   dialog({ title: 'Finish the count', wide: true, ok: 'Correct the stock', body: html`<p>${off ? `${plural(off, 'line differs', 'lines differ')} from the book, ${money(r.diff)} in value.` : 'Everything matches the book.'} ${missing > 0 && html`<b>${plural(missing, 'line was', 'lines were')} not counted and will stay as they are.</b>`}</p>${off > 0 && diffs(c, true)}`,
-    submit() { const out = C.postCount(app.state.counts[id], { proj: app.ov.proj, items: app.state.items, by: app.by }); app.save({ docs: [{ coll: 'counts', id, data: out.count }], moves: out.moves }); toast('Count finished. Stock now matches what you counted.'); } });
+    submit() { const out = C.postCount(c, { proj: app.ov.proj, items: app.state.items, by: app.by }); app.save({ docs: [{ ...held, data: out.count }], moves: out.moves }); toast('Count finished. Stock now matches what you counted.'); } });
 };
 acts['cnt-csv'] = (el) => { const c = app.state.counts[el.dataset.id]; download(`${c.no}.csv`, csv.stringify([['item', (l) => app.item(l.item).name], ['sku', (l) => app.item(l.item).sku], ['use by', (l) => l.exp], ['batch', (l) => l.lot], ['unit', (l) => app.item(l.item).unit], ['book', (l) => l.book], ['counted', (l) => l.counted], ['difference', (l) => l.counted == null ? null : C.r4(l.counted - l.book)]], c.lines)); };

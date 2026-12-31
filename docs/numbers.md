@@ -2,6 +2,7 @@
 
 - **Stock** is the sum of all movements. Movements are never edited. Undo adds the opposite movement.
 - **Average cost** is weighted by quantity and changes when stock comes in at a different price.
+  A delivery that was undone has no effect on it. An empty price means unknown, not free.
 - **Batches** with a use-by date leave in date order, earliest first.
 - **Daily use** comes from the last 56 days. Today, waste and undone movements are left out.
 - **Reserve** = service level factor × variation in daily use × square root of the delivery time.

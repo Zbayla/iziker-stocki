@@ -29,29 +29,37 @@ export function memoryKv() {
 }
 
 export function createStore({ kv, cloud = null, key, me, onChange = () => {}, onNotice = () => {} }) {
-  let state = blank(), revs = {}, cursor = { docs: 0, moves: 0 }, outbox = [], status = cloud ? 'connecting' : 'local';
+  let state = blank(), revs = {}, cursor = { docs: 0, moves: 0 }, outbox = [], stale = false, status = cloud ? 'connecting' : 'local';
   let busy = null, again = false, warned = false, gone = false;
 
   const save = async () => {
-    if (await kv.set(key, { state, revs, cursor, outbox }) || warned) return;
+    if (gone || await kv.set(key, { state, revs, cursor, outbox, stale }) || warned) return;
     warned = true; onNotice('This browser cannot save data. Changes are lost when you close the page.', 'bad');
   };
+  const name = (d) => `${d.coll}/${d.id}`;
   const setStatus = (s) => { if (s !== status) { status = s; onChange('status'); } };
-  function applyDoc(coll, id, data, deleted) {
-    if (coll === 'settings') { state.settings = deleted ? {} : data; return; }
-    if (deleted) delete state[coll][id]; else state[coll][id] = data;
+  function applyDoc(to, { coll, id, data, deleted, patch }) {
+    if (patch) {                                       // one line of a stock count, so that people can count together
+      const c = to[coll][id]; if (c) to[coll][id] = { ...c, lines: c.lines.map((l, i) => i === patch.line ? { ...l, counted: patch.counted, book: patch.book } : l) };
+    } else if (coll === 'settings') to.settings = deleted ? {} : data;
+    else if (deleted) delete to[coll][id]; else to[coll][id] = data;
   }
-  function addMoves(list) {
+  function addMoves(to, list) {
     if (!list.length) return;
     const ids = new Set(list.map((m) => m.id));
-    state.moves = [...state.moves.filter((m) => !ids.has(m.id)), ...list];
+    to.moves = [...to.moves.filter((m) => !ids.has(m.id)), ...list];
   }
-  const applyOp = (op) => { op.docs.forEach((d) => { applyDoc(d.coll, d.id, d.data, d.deleted); revs[`${d.coll}/${d.id}`] = d.base + 1; }); addMoves(op.moves); };
+  /** Version -1 means "unknown after a refusal": the server refuses it, so nobody's work is overwritten by a guess. */
+  const applyOp = (op) => { op.docs.forEach((d) => { applyDoc(state, d); revs[name(d)] = d.base < 0 ? -1 : d.base + 1; }); addMoves(state, op.moves); };
+  const rev = (coll, id) => revs[`${coll}/${id}`] || 0;
 
-  /** docs: [{ coll, id, data }] or [{ coll, id, deleted: true }]. Applied together or not at all. */
+  /** docs: [{ coll, id, data }], [{ coll, id, deleted: true }] or [{ coll, id, patch }]. Applied together or not at all.
+      Give `base` (from rev()) when the person was looking at an older version, such as an open form. */
   function commit({ docs = [], moves = [] }) {
+    if (gone) throw new Error('Stocki is open in another tab. Continue there.');
+    if (docs.some((d) => d.base !== undefined && d.base !== rev(d.coll, d.id))) throw new Error('Someone else changed this in the meantime. Close this and open it again.');
     const op = structuredClone({
-      docs: docs.map(({ coll, id, data, deleted }) => ({ coll, id, base: revs[`${coll}/${id}`] || 0, data: data || state[coll][id] || {}, ...(deleted ? { deleted } : {}) })), moves });
+      docs: docs.map(({ coll, id, data, deleted, patch }) => ({ coll, id, base: rev(coll, id), ...(patch ? { patch } : { data: data || state[coll][id] || {} }), ...(deleted ? { deleted } : {}) })), moves });
     applyOp(op);
     if (cloud) outbox.push(op);
     const saved = save(); onChange('data');
@@ -61,40 +69,49 @@ export function createStore({ kv, cloud = null, key, me, onChange = () => {}, on
 
   async function pull() {
     let news = false;
-    const mine = (r) => outbox.some((o) => o.docs.some((d) => d.coll === r.coll && d.id === r.id));
-    cursor.docs = await cloud.pullDocs(cursor.docs, (rows) => rows.forEach((r) => {
-      if (mine(r)) return;                             // an unsent change of ours wins on screen; the server decides when it is sent
-      applyDoc(r.coll, r.id, r.data, r.deleted); revs[`${r.coll}/${r.id}`] = r.rev; news = true;
-    }));
-    cursor.moves = await cloud.pullMoves(cursor.moves, (rows) => { addMoves(rows); news = true; });
-    return news;
+    const mine = (r) => outbox.flatMap((o) => o.docs).filter((d) => name(d) === name(r));
+    try {
+      cursor.docs = await cloud.pullDocs(cursor.docs, (rows) => rows.forEach((r) => {
+        const own = mine(r);
+        if (own.some((d) => !d.patch)) return;         // an unsent change of ours wins on screen; the server decides when it is sent
+        applyDoc(state, r); own.forEach((d) => applyDoc(state, d)); revs[name(r)] = r.rev + own.length; news = true;
+      }));
+      cursor.moves = await cloud.pullMoves(cursor.moves, (rows) => { addMoves(state, rows); news = true; });
+    } finally { if (news) onChange('data'); }          // also when the connection broke halfway
   }
-  /** Throw away what this device thinks and start from the server, then put the unsent actions back on top. */
+  /** Downloads everything next to what is on screen, swaps it in, then puts the unsent actions back on top. */
   async function rebuild() {
-    const keep = { state, revs, cursor };
-    state = blank(); revs = {}; cursor = { docs: 0, moves: 0 };
-    const waiting = outbox; outbox = [];
-    try { await pull(); } catch (e) { ({ state, revs, cursor } = keep); outbox = [...waiting, ...outbox]; throw e; }
-    outbox = [...waiting, ...outbox];
-    outbox.forEach(applyOp);
+    const next = blank(), r = {}, c = { docs: 0, moves: 0 };
+    c.docs = await cloud.pullDocs(0, (rows) => rows.forEach((x) => { applyDoc(next, x); r[name(x)] = x.rev; }));
+    c.moves = await cloud.pullMoves(0, (rows) => addMoves(next, rows));
+    state = next; revs = r; cursor = c; stale = false;
+    outbox.forEach(applyOp); onChange('data');
+  }
+  /** Takes a refused action back, with every later one that was built on it. */
+  function refuse() {
+    const docs = new Set(), ids = new Set(), lose = (o) => { o.docs.forEach((d) => docs.add(name(d))); o.moves.forEach((m) => ids.add(m.id)); };
+    const before = outbox.length;
+    outbox = outbox.filter((o, i) => {
+      if (i && !o.docs.some((d) => docs.has(name(d))) && !o.moves.some((m) => m.rev && ids.has(m.rev))) return true;
+      lose(o); return false;
+    });
+    docs.forEach((k) => { revs[k] = -1; }); state.moves = state.moves.filter((m) => !ids.has(m.id)); stale = true;
+    onChange('data');
+    return before - outbox.length;
   }
   async function round() {
-    let refused = false, news = false;
     while (outbox.length) {
-      const op = outbox[0];
-      try { await cloud.push(op); outbox.shift(); } catch (e) {
+      try { await cloud.push(outbox[0]); if (gone) return; outbox.shift(); } catch (e) {
         if (e.network || e.status === 401) throw e;
-        outbox.shift(); refused = true;
-        const clash = e.code === 'PT409' || e.code === '23505' || e.status === 409;
-        onNotice(clash ? 'Someone else changed the same thing first, so your last change was not saved. You now see the latest version.' : `Not saved: ${e.message}`, 'bad');
+        if (gone) return;
+        const n = refuse(), clash = e.code === 'PT409' || e.code === '23505' || e.status === 409;
+        onNotice(clash ? `Someone else changed the same thing first, so your last ${n > 1 ? `${n} changes were` : 'change was'} not saved. You now see the latest version.` : `Not saved: ${e.message}`, 'bad');
       }
-      if (gone) return;
       await save();
     }
-    if (refused) { await rebuild(); news = true; } else news = await pull();
+    if (stale) await rebuild(); else await pull();
     if (gone) return;
     await save(); setStatus('live');
-    if (news) onChange('data');
   }
   function sync() {
     if (!cloud || gone) return Promise.resolve();
@@ -109,11 +126,11 @@ export function createStore({ kv, cloud = null, key, me, onChange = () => {}, on
     return busy;
   }
   return {
-    get state() { return state; }, get status() { return status; }, get waiting() { return outbox.length; }, me, commit, sync,
+    get state() { return state; }, get status() { return status; }, get waiting() { return outbox.length; }, me, commit, sync, rev,
     async load() {
       const d = await kv.get(key);
       if (!d) return false;
-      state = { ...blank(), ...d.state }; revs = d.revs || {}; cursor = d.cursor || cursor; outbox = d.outbox || [];
+      state = { ...blank(), ...d.state }; revs = d.revs || {}; cursor = d.cursor || cursor; outbox = d.outbox || []; stale = !!d.stale;
       return true;
     },
     async replace(next) { state = { ...blank(), ...next }; revs = {}; await save(); onChange('data'); },

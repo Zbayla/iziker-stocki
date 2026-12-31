@@ -31,6 +31,11 @@ The database enforces these roles, not only the screens.
 The first row holds the column names. Only `name` is required. Also understood: `sku`, `barcode`, `category`, `unit`,
 `pack`, `cost`, `min`, `max`, `supplier`, `place`, `use by`, `stock`. Comma, semicolon and tab files all work.
 Existing items are matched by code, then by name, and updated. Their stock is not changed.
+A number such as `1,200` is only accepted when the rest of the file shows which decimal mark it uses.
+
+## Working together
+Several people can work at once, also on the same stock count. When two people change the same thing, the first one
+saved wins and the other is told. On one device, live Stocki runs in one browser tab at a time.
 
 ## Sales from Restobar or a till
 Recipes, Record sales, Import a CSV file: a list with the columns `name` and `qty`. The name must match the recipe name.
