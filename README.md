@@ -39,6 +39,9 @@ npm ci
 npm test
 npm start    # http://127.0.0.1:8130
 ```
+On a Mac you can also double-click `Start Stocki.command`. Opening `site/index.html` straight from the folder does not work:
+browsers block JavaScript modules there.
+
 Add `?nogate` to the address to skip the intro. A new file in `site/js` must also be listed in `site/sw.js`.
 
 ## Branches
