@@ -27,6 +27,22 @@ jobs:
       - name: Every referenced file exists
         run: python3 .github/scripts/check_refs.py site
 
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Every script parses
+        run: find site -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Stock rules, database and two-device sync
+        run: npm test
+
   secrets-scan:
     name: Secret scan
     runs-on: ubuntu-latest

@@ -1,12 +1,31 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Stocki: stock management for small businesses, part of the iziker app family</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:18px/1.5 system-ui,sans-serif;background:#111;color:#f4f2ee}</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<title>iziker Stocki</title>
+<meta name="description" content="Stock, orders, counts and waste for small businesses.">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="same-origin">
+<meta name="theme-color" content="#0B0B0B">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script src="js/pre.js"></script>
+<link rel="stylesheet" href="iz-ui.css">
+<link rel="stylesheet" href="css/app.css">
+<script src="iz-ui.js"></script>
 </head>
 <body>
-<main><h1>Stocki: stock management for small businesses, part of the iziker app family</h1><p>Coming soon.</p></main>
+<div id="app"><p class="boot">Opening Stocki…</p></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<div id="print" aria-hidden="true"></div>
+<noscript><p class="boot">Stocki needs JavaScript. Turn it on in your browser and load the page again.</p></noscript>
+<script src="iz-gate.js"></script>
+<script src="config.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>
